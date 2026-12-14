@@ -1538,6 +1538,21 @@ def _member_row(u: User) -> dict:
     }
 
 
+def _punch_passes(u):
+    from ..models import OneOffCharge
+
+    return (
+        db.session.query(OneOffCharge)
+        .filter(
+            OneOffCharge.user_id == u.id,
+            OneOffCharge.sessions.isnot(None),
+            OneOffCharge.status.in_(("paid", "pending")),
+        )
+        .order_by(OneOffCharge.created_at.desc())
+        .all()
+    )
+
+
 @bp.route("/members/<int:user_id>", methods=["GET", "POST"])
 @staff_required
 def member_detail(user_id: int):
@@ -1788,6 +1803,58 @@ def member_detail(user_id: int):
                     else "First-charge date cleared (standard 48-hour lead).",
                     "success",
                 )
+        elif action == "sell_punch":
+            from decimal import Decimal, InvalidOperation
+
+            from ..models import AttendeeProfile as _Att
+            from ..services import billing
+            from ..services.tax import fmt_cents
+
+            att = db.session.get(_Att, request.form.get("attendee_id", type=int) or 0)
+            if att is None or att.user_id != u.id:
+                att = u.attendees[0] if u.attendees else None
+            raw = (request.form.get("amount") or "").strip().replace("$", "").replace(",", "")
+            try:
+                cents = int((Decimal(raw) * 100).to_integral_value())
+            except (InvalidOperation, ValueError):
+                cents = 0
+            if cents < 100 or cents > 500000:
+                flash("Enter the punch pass price, between $1 and $5,000 before GST.", "error")
+            else:
+                who = att.first_name if att else u.name.split()[0]
+                charge = billing.create_one_off_charge(
+                    _cid(), u, f"{billing.PUNCH_SESSIONS}-session punch pass ({who})", cents,
+                    created_by=current_user.email, attendee=att, sessions=billing.PUNCH_SESSIONS,
+                )
+                if request.form.get("how") == "card":
+                    paid, msg = billing.charge_one_off_on_file(charge, u)
+                    if paid:
+                        db.session.commit()
+                        flash(f"Charged {fmt_cents(charge.total_cents)} incl. GST. {who} now has "
+                              f"{billing.PUNCH_SESSIONS} sessions on a punch pass.", "success")
+                    else:
+                        charge.status = "cancelled"
+                        db.session.commit()
+                        flash(msg + " Nothing was charged. You can email a payment link instead.", "error")
+                else:
+                    billing.send_one_off_link(charge, u)
+                    db.session.commit()
+                    flash(f"Payment link sent to {u.email}" + (" and texted" if u.phone else "")
+                          + f": {fmt_cents(charge.total_cents)} incl. GST. The pass starts when it's paid.",
+                          "success")
+        elif action in ("use_punch", "undo_punch"):
+            from ..models import OneOffCharge
+
+            charge = db.session.get(OneOffCharge, request.form.get("charge_id", type=int) or 0)
+            if charge and charge.user_id == u.id and charge.status == "paid" and charge.sessions:
+                if action == "use_punch" and charge.sessions_left > 0:
+                    charge.sessions_used = (charge.sessions_used or 0) + 1
+                    db.session.commit()
+                    flash(f"Session used. {charge.sessions_left} of {charge.sessions} left.", "success")
+                elif action == "undo_punch" and (charge.sessions_used or 0) > 0:
+                    charge.sessions_used -= 1
+                    db.session.commit()
+                    flash(f"Undone. {charge.sessions_left} of {charge.sessions} left.", "success")
         elif action == "cancel_after_next":
             from ..services import billing
             from ..services.tzutil import fmt_local
@@ -1898,6 +1965,8 @@ def member_detail(user_id: int):
         now=now_utc(),
         rebook_options=rebook_options,
         card=stripe_service.card_summary(u),  # live: "did my card go through?"
+        punch_passes=_punch_passes(u),
+        punch_price=__import__("app.services.billing", fromlist=["x"]).PUNCH_PRICE_CENTS,
         guided_summary=__import__("app.services.guided", fromlist=["summary"]).summary,
     )
 

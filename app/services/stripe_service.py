@@ -230,6 +230,7 @@ def card_summary(user: User) -> dict | None:
         for pm in sorted(pms, key=lambda x: x.get("created") or 0, reverse=True):
             card = pm.get("card") or {}
             out["cards"].append({
+                "id": pm.get("id"),
                 "brand": card.get("brand") or "card",
                 "last4": card.get("last4") or "????",
                 "exp": f"{card.get('exp_month')}/{str(card.get('exp_year'))[-2:]}",

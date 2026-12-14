@@ -117,6 +117,52 @@
   </div>
   {% endif %}
 
+  {# Punch pass: sell 10 sessions on the card on file (or by link), then
+     count sessions down at the desk. #}
+  <div class="pf-card pf-card--pad" style="margin:0 0 18px">
+    <div class="pf-kicker" style="color:var(--pf-text-3)">Punch pass</div>
+    {% for p in punch_passes %}
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0 0">
+      {% if p.status == 'paid' %}
+      <span class="pf-chip pf-chip--{{ 'success' if p.sessions_left else 'warn' }}"><b>{{ p.sessions_left }} of {{ p.sessions }}</b>&nbsp;sessions left</span>
+      <span style="font-size:13.5px;color:var(--pf-text-2)">{{ p.description }} · paid {{ fmt_local(p.paid_at, '%b %d, %Y') }}</span>
+      <form method="post" style="display:flex;gap:6px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <input type="hidden" name="charge_id" value="{{ p.id }}" />
+        {% if p.sessions_left %}<button class="pf-btn pf-btn--primary pf-btn--sm" name="action" value="use_punch">Use 1 session</button>{% endif %}
+        {% if p.sessions_used %}<button class="pf-btn pf-btn--ghost pf-btn--sm" name="action" value="undo_punch" title="Put back a session used by mistake">Undo</button>{% endif %}
+      </form>
+      {% else %}
+      <span class="pf-chip pf-chip--info">waiting for payment</span>
+      <span style="font-size:13.5px;color:var(--pf-text-2)">{{ p.description }} · link sent {{ fmt_local(p.created_at, '%b %d') }} · the pass starts when it's paid</span>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <form method="post" style="margin-top:12px;display:flex;flex-direction:column;align-items:flex-start;gap:8px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
+        {% if u.attendees|length > 1 %}
+        <div>
+          <label class="pf-label" style="font-size:12px">For</label>
+          <select class="pf-input" name="attendee_id" style="padding:7px 10px;font-size:13px;width:auto">
+            {% for a in u.attendees %}<option value="{{ a.id }}">{{ a.first_name }}</option>{% endfor %}
+          </select>
+        </div>
+        {% elif u.attendees %}<input type="hidden" name="attendee_id" value="{{ u.attendees[0].id }}" />{% endif %}
+        <div>
+          <label class="pf-label" style="font-size:12px">10-session price, before GST ($)</label>
+          <input class="pf-input" name="amount" id="punch-amount" type="number" step="0.01" min="1" max="5000" required value="{{ '%.2f'|format(punch_price / 100) if punch_price else '' }}" style="padding:7px 10px;font-size:13px;width:140px" />
+        </div>
+      </div>
+      {% set on_file = card.charging if card is not none and not card.error else none %}
+      {% if on_file %}
+      <button class="pf-btn pf-btn--ghost pf-btn--sm" name="how" value="card" onclick="var a=document.getElementById('punch-amount').value;return a && confirm('Charge $' + (a * 1.05).toFixed(2) + ' (incl. 5% GST) to {{ on_file.brand|capitalize }} •••• {{ on_file.last4 }} now and give a 10-session punch pass?')">Sell punch pass: charge {{ on_file.brand|capitalize }} •••• {{ on_file.last4 }}</button>
+      {% endif %}
+      <button class="pf-btn pf-btn--ghost pf-btn--sm" name="how" value="link" onclick="var a=document.getElementById('punch-amount').value;return a && confirm('Email{{ ' and text' if u.phone }} {{ u.email }} a link to pay $' + (a * 1.05).toFixed(2) + ' (incl. 5% GST) for a 10-session punch pass?')">Sell punch pass: email a payment link</button>
+      <input type="hidden" name="action" value="sell_punch" />
+    </form>
+  </div>
+
   <div class="pf-panel">
     <h2>Notes <span style="font-weight:400;font-size:13px;color:var(--pf-text-3)">(staff-visible only)</span></h2>
     <form method="post" style="display:flex;gap:10px;align-items:end;margin-bottom:14px">

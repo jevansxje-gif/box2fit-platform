@@ -427,7 +427,7 @@ def cancel_after_next_charge(sub: Subscription, note: str | None = None) -> date
 # money lands. Usage of what was bought is the gym's to track.
 
 def create_one_off_charge(client_account_id, guardian, description, amount_cents, created_by=None,
-                          attendee=None, pass_days=None, pass_segment=None):
+                          attendee=None, pass_days=None, pass_segment=None, sessions=None):
     from ..models import OneOffCharge
     from .tax import gst_cents
 
@@ -436,6 +436,8 @@ def create_one_off_charge(client_account_id, guardian, description, amount_cents
         attendee_id=attendee.id if attendee is not None else None,
         pass_days=pass_days,
         pass_segment=pass_segment,
+        sessions=sessions,
+        sessions_used=0,
         client_account_id=client_account_id,
         user_id=guardian.id,
         description=(description or "One-off payment").strip()[:120],
@@ -447,6 +449,45 @@ def create_one_off_charge(client_account_id, guardian, description, amount_cents
     db.session.add(charge)
     db.session.flush()
     return charge
+
+
+PUNCH_SESSIONS = 10
+PUNCH_PRICE_CENTS = 25000  # $250 + GST (owner, 2026-12-14)
+
+
+def charge_one_off_on_file(charge, guardian) -> tuple[bool, str]:
+    """Charge the card the membership bills (no customer action needed).
+    Returns (paid, message). On success the ledger row, receipt and staff
+    alert are recorded; on a decline the charge stays pending so staff can
+    send the link instead."""
+    import json
+
+    card = stripe_service.card_summary(guardian)
+    if not card or card.get("error") or not card.get("charging"):
+        return False, "There's no card on file to charge."
+    customer = db.session.query(StripeCustomer).filter_by(user_id=guardian.id).one()
+    stripe = stripe_service.stripe_client()
+    try:
+        pi = json.loads(str(stripe.PaymentIntent.create(
+            amount=charge.total_cents,
+            currency=charge.currency.lower(),
+            customer=customer.stripe_customer_id,
+            payment_method=card["charging"]["id"],
+            off_session=True,
+            confirm=True,
+            description=f"Box2Fit {charge.description}",
+            metadata={"one_off_charge_id": str(charge.id)},
+            idempotency_key=f"one-off-{charge.id}",
+        )))
+    except Exception as e:  # noqa: BLE001  (card declined, needs authentication, ...)
+        msg = getattr(e, "user_message", None) or "the card was declined"
+        log.warning("one-off on-file charge failed (charge=%s): %s", charge.id, e)
+        return False, f"The card wasn't charged: {msg}"
+    if pi.get("status") != "succeeded":
+        return False, f"The card wasn't charged (Stripe says {pi.get('status')})."
+    charge.stripe_payment_intent_id = pi.get("id")
+    record_one_off_paid(charge, pi.get("id"))
+    return True, ""
 
 
 def one_off_pay_url(charge) -> str:

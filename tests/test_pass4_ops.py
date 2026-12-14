@@ -2638,3 +2638,85 @@ def test_cancel_after_next_charge(app, client, client_account, monkeypatch):
     assert kw["cancel_at"] == int((billing._add_month(nxt) - dt(1970, 1, 1)).total_seconds())
     page = staff.get(f"/ops/members/{u.id}").data
     assert b"Cancelled: ends" in page and b"Cancel after next charge" not in page
+
+
+def test_sell_punch_pass_on_card_and_use_sessions(app, client, client_account, monkeypatch):
+    from app.models import AttendeeProfile, OneOffCharge, StripeCustomer
+    from app.services import billing, stripe_service
+
+    u = User(client_account_id=client_account.id, email="punchy@example.com", name="Pat Punchy",
+             role=Role.member.value)
+    db.session.add(u)
+    db.session.flush()
+    kid = AttendeeProfile(client_account_id=client_account.id, user_id=u.id, first_name="Sky")
+    db.session.add(kid)
+    db.session.add(StripeCustomer(user_id=u.id, stripe_customer_id="cus_punch1"))
+    db.session.commit()
+
+    card = {"id": "pm_123", "brand": "visa", "last4": "4242", "exp": "1/30", "added": None,
+            "is_charging": True}
+    monkeypatch.setattr(stripe_service, "is_configured", lambda: True)
+    monkeypatch.setattr(stripe_service, "card_summary",
+                        lambda user: {"cards": [card], "charging": card, "subs": [], "error": None})
+    created = []
+
+    class FakePI:
+        @staticmethod
+        def create(**kw):
+            created.append(kw)
+            return '{"id": "pi_punch", "status": "succeeded"}'
+
+    monkeypatch.setattr(stripe_service, "stripe_client", lambda: type("S", (), {"PaymentIntent": FakePI}))
+
+    staff = _admin(app)
+    page = staff.get(f"/ops/members/{u.id}").data
+    assert b"Sell punch pass: charge Visa" in page and b'value="250.00"' in page
+
+    r = staff.post(f"/ops/members/{u.id}", data={"action": "sell_punch", "how": "card",
+                                                 "attendee_id": kid.id, "amount": "250"},
+                   follow_redirects=True)
+    assert b"now has 10 sessions" in r.data
+    kw = created[0]
+    assert kw["amount"] == 26250 and kw["payment_method"] == "pm_123" and kw["off_session"]
+    p = db.session.query(OneOffCharge).filter_by(user_id=u.id).one()
+    assert p.status == "paid" and p.sessions == 10 and p.attendee_id == kid.id and p.payment_id
+
+    for _ in range(3):
+        staff.post(f"/ops/members/{u.id}", data={"action": "use_punch", "charge_id": p.id})
+    r = staff.post(f"/ops/members/{u.id}", data={"action": "undo_punch", "charge_id": p.id},
+                   follow_redirects=True)
+    db.session.refresh(p)
+    assert p.sessions_used == 2 and b"8 of 10" in r.data
+
+
+def test_sell_punch_pass_decline_charges_nothing(app, client, client_account, monkeypatch):
+    from app.models import OneOffCharge, Payment, StripeCustomer
+    from app.services import stripe_service
+
+    u = User(client_account_id=client_account.id, email="declined@example.com", name="Dee Clined",
+             role=Role.member.value)
+    db.session.add(u)
+    db.session.flush()
+    db.session.add(StripeCustomer(user_id=u.id, stripe_customer_id="cus_dec1"))
+    db.session.commit()
+    card = {"id": "pm_dec", "brand": "visa", "last4": "0002", "exp": "1/30", "added": None,
+            "is_charging": True}
+    monkeypatch.setattr(stripe_service, "is_configured", lambda: True)
+    monkeypatch.setattr(stripe_service, "card_summary",
+                        lambda user: {"cards": [card], "charging": card, "subs": [], "error": None})
+
+    class Declined(Exception):
+        user_message = "Your card was declined."
+
+    class FakePI:
+        @staticmethod
+        def create(**kw):
+            raise Declined()
+
+    monkeypatch.setattr(stripe_service, "stripe_client", lambda: type("S", (), {"PaymentIntent": FakePI}))
+    staff = _admin(app)
+    r = staff.post(f"/ops/members/{u.id}", data={"action": "sell_punch", "how": "card", "amount": "150"},
+                   follow_redirects=True)
+    assert b"Your card was declined" in r.data
+    assert db.session.query(OneOffCharge).filter_by(user_id=u.id).one().status == "cancelled"
+    assert db.session.query(Payment).filter_by(user_id=u.id).count() == 0

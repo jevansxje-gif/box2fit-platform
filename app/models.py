@@ -746,9 +746,17 @@ class OneOffCharge(db.Model):
     attendee_id: Mapped[int | None] = mapped_column(ForeignKey("attendee_profiles.id"))
     pass_days: Mapped[int | None] = mapped_column(Integer)
     pass_segment: Mapped[str | None] = mapped_column(String(40))
+    # Punch pass: how many sessions it holds and how many are used. Only
+    # counts once paid.
+    sessions: Mapped[int | None] = mapped_column(Integer)
+    sessions_used: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    @property
+    def sessions_left(self) -> int:
+        return max((self.sessions or 0) - (self.sessions_used or 0), 0)
 
 
 class Enquiry(db.Model):

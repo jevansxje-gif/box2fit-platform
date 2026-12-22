@@ -283,28 +283,31 @@ def payment_health_check() -> int:
     mailbox ONLY when something's wrong. Returns the number of issues."""
     import json
 
-    from ..models import Payment, Subscription, SubscriptionStatus
+    from ..models import PayerLink, Payment, Subscription, SubscriptionStatus
+    from ..services import payer
     from ..services.stripe_service import is_configured, stripe_client
 
     if not is_configured():
         return 0
     st = stripe_client()
     st.api_version = "2019-09-09"  # match the shape our handlers expect
-    issues: list[str] = []
+    issues: list[str] = payer.sweep()
 
     subs = (
         db.session.query(Subscription)
         .filter(Subscription.stripe_subscription_id.isnot(None))
         .all()
     )
-    for s in subs:
+    watched = [(s.id, s.stripe_subscription_id) for s in subs] + [
+        (p.subscription_id, p.replaced_stripe_id)  # before someone else took over
+        for p in db.session.query(PayerLink).filter(PayerLink.replaced_stripe_id.isnot(None))
+    ]
+    for sub_id, stripe_id in watched:
         try:
-            invs = st.Invoice.list(
-                subscription=s.stripe_subscription_id, status="paid", limit=100
-            )
+            invs = st.Invoice.list(subscription=stripe_id, status="paid", limit=100)
         except Exception as exc:  # a Stripe read failure is itself worth knowing
             issues.append(
-                f"Couldn't read Stripe for subscription {s.id}: {type(exc).__name__}"
+                f"Couldn't read Stripe for subscription {sub_id}: {type(exc).__name__}"
             )
             continue
         for inv in invs.auto_paging_iter():

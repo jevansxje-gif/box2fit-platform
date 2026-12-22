@@ -213,6 +213,16 @@ def activate_subscription(
     )
     db.session.add(sub)
     db.session.flush()
+    # The insert holds the write lock: if someone else's payment link started
+    # one while we waited for it, step back before Stripe is involved.
+    if db.session.query(Subscription).filter(
+        Subscription.attendee_id == attendee.id, Subscription.id != sub.id,
+        Subscription.status.in_([SubscriptionStatus.pending.value, SubscriptionStatus.active.value,
+                                 SubscriptionStatus.past_due.value]),
+    ).count():
+        db.session.delete(sub)
+        db.session.flush()
+        raise ActivationError("This attendee already has a membership.")
 
     if stripe_service.is_configured():
         stripe = stripe_service.stripe_client()
@@ -259,6 +269,11 @@ def _lead_for(guardian: User) -> Lead | None:
 def _send_pre_charge_reminder(sub: Subscription) -> None:
     """Sent at activation = PRE_CHARGE_LEAD_HOURS before the first charge.
     Card-network trial rules require a reminder before charging."""
+    if sub.payer_link_id:
+        from . import payer
+
+        payer.remind(sub)
+        return
     attendee = db.session.get(AttendeeProfile, sub.attendee_id)
     guardian = attendee.guardian
     plan = db.session.get(Plan, sub.plan_id)
@@ -317,6 +332,32 @@ NOTICE_DAYS = 30  # mandatory cancellation notice per the membership terms
 def cancel_subscription(
     sub: Subscription, reason: str, note: str | None = None, immediate: bool = False
 ) -> None:
+    billed_by = sub.stripe_subscription_id
+    _cancel_subscription(sub, reason, note, immediate)
+    _follow_payer_switch(sub, billed_by)
+
+
+def _follow_payer_switch(sub: Subscription, billed_by: str | None) -> None:
+    """If someone else took over the payments while we were cancelling, the
+    cancellation went to the old Stripe subscription: repeat it on the new."""
+    db.session.flush()  # takes the write lock, so the id can't move again
+    now_id = db.session.query(Subscription.stripe_subscription_id).filter_by(id=sub.id).scalar()
+    if now_id == billed_by or not stripe_service.is_configured():
+        return
+    db.session.refresh(sub)
+    stripe = stripe_service.stripe_client()
+    if sub.status == SubscriptionStatus.cancelled.value:
+        stripe.Subscription.cancel(now_id, stripe_version="2019-09-09")
+    elif sub.cancel_effective_at:
+        stripe.Subscription.modify(
+            now_id, cancel_at=int((sub.cancel_effective_at - datetime(1970, 1, 1)).total_seconds()),
+            proration_behavior="none", stripe_version="2019-09-09",
+        )
+
+
+def _cancel_subscription(
+    sub: Subscription, reason: str, note: str | None = None, immediate: bool = False
+) -> None:
     """Cancel per the client's membership terms:
     - BEFORE the first charge (free-trial window): immediate, no obligation.
     - AFTER activation: a 30-day notice is recorded; dues continue through
@@ -362,6 +403,11 @@ def cancel_subscription(
         return
 
     sub.cancel_requested_at = utcnow()
+    if _payer_stopped(sub):
+        # Stripe already ends it when the paid time runs out. A notice period
+        # would push that later and charge a card that was withdrawn.
+        sub.cancel_effective_at = sub.current_period_end or utcnow()
+        return
     sub.cancel_effective_at = utcnow() + timedelta(days=NOTICE_DAYS)
     if sub.stripe_subscription_id and stripe_service.is_configured():
         stripe = stripe_service.stripe_client()
@@ -374,6 +420,12 @@ def cancel_subscription(
             )
         except Exception:
             log.exception("stripe cancel_at scheduling failed (id=%s)", sub.id)
+
+
+def _payer_stopped(sub: Subscription) -> bool:
+    from .payer import for_subscription
+
+    return bool(getattr(for_subscription(sub), "stopped_at", None))
 
 
 def _add_month(when: datetime) -> datetime:
@@ -393,7 +445,7 @@ def end_after_next_charge(sub: Subscription) -> datetime | None:
     nxt = sub.current_period_end
     if not nxt or nxt <= utcnow() or sub.status not in (
         SubscriptionStatus.active.value, SubscriptionStatus.past_due.value
-    ):
+    ) or _payer_stopped(sub):
         return None
     return _add_month(nxt)
 
@@ -407,6 +459,7 @@ def cancel_after_next_charge(sub: Subscription, note: str | None = None) -> date
     effective = end_after_next_charge(sub)
     if effective is None:
         return None
+    billed_by = sub.stripe_subscription_id
     sub.cancel_reason = "staff_initiated"
     sub.cancel_reason_note = note
     sub.cancel_requested_at = utcnow()
@@ -418,6 +471,7 @@ def cancel_after_next_charge(sub: Subscription, note: str | None = None) -> date
             cancel_at=int((effective - datetime(1970, 1, 1)).total_seconds()),
             proration_behavior="none",
         )
+        _follow_payer_switch(sub, billed_by)
     return effective
 
 
@@ -762,14 +816,21 @@ def move_subscription_to_monthly(sub: Subscription, apply: bool = False,
     return out
 
 
-def guardian_is_past_due(guardian_user_id: int) -> bool:
-    """Past-due blocks booking (resolved policy). Checked at booking time."""
-    return (
+def past_due_block(attendee: AttendeeProfile) -> str | None:
+    """Past-due blocks booking (resolved policy). Checked at booking time.
+    Returns who has to fix it: "account" or "payer". A member someone else
+    pays for stands alone: neither side's missed payment blocks the other."""
+    own = (
         db.session.query(Subscription)
-        .filter_by(user_id=guardian_user_id, status=SubscriptionStatus.past_due.value)
-        .count()
-        > 0
+        .filter(Subscription.attendee_id == attendee.id, Subscription.payer_link_id.isnot(None),
+                Subscription.status != SubscriptionStatus.cancelled.value)
+        .first()
     )
+    if own is not None:
+        return "payer" if own.status == SubscriptionStatus.past_due.value else None
+    late = db.session.query(Subscription).filter_by(
+        user_id=attendee.user_id, status=SubscriptionStatus.past_due.value, payer_link_id=None).count()
+    return "account" if late else None
 
 
 def card_update_url(guardian: User) -> str:
@@ -781,6 +842,15 @@ def card_update_url(guardian: User) -> str:
 # ------------------------------------------------------------ webhooks ------
 def handle_setup_intent_succeeded(obj: dict) -> None:
     si_id = obj.get("id")
+    payer_link_id = (obj.get("metadata") or {}).get("payer_link_id")
+    if payer_link_id:
+        from ..models import PayerLink
+        from . import payer
+
+        link = db.session.get(PayerLink, int(payer_link_id))
+        if link is not None:
+            payer.finish(link, si_id)
+        return
     customer = (
         db.session.query(StripeCustomer)
         .filter_by(stripe_setup_intent_id=si_id)
@@ -813,6 +883,14 @@ def handle_invoice_paid(obj: dict) -> Payment | None:
         .filter_by(stripe_subscription_id=sub_id)
         .one_or_none()
     )
+    replaced = None
+    if sub is None:
+        # The previous card's last payment, reported after a new payer took
+        # over: record it, but it says nothing about the new arrangement.
+        from ..models import PayerLink
+
+        replaced = db.session.query(PayerLink).filter_by(replaced_stripe_id=sub_id).first()
+        sub = db.session.get(Subscription, replaced.subscription_id) if replaced else None
     if sub is None:
         log.warning("invoice.paid for unknown subscription %s", sub_id)
         return None
@@ -839,6 +917,8 @@ def handle_invoice_paid(obj: dict) -> Payment | None:
     payment.note = None
     if existing is None:
         db.session.add(payment)
+    if replaced:
+        return payment
 
     first_payment = sub.activated_at is None
     was_past_due = sub.status == SubscriptionStatus.past_due.value
@@ -938,6 +1018,12 @@ def handle_invoice_payment_failed(obj: dict) -> None:
             pay.stripe_charge_id = obj.get("charge")
             pay.note = "payment failed — card declined or expired"
     guardian = db.session.get(User, sub.user_id)
+    if sub.payer_link_id:
+        from . import payer
+
+        payer.payment_failed(sub)
+        enqueue_event("PaymentFailed", sub.client_account_id, _lead_for(guardian))
+        return
     attendee = db.session.get(AttendeeProfile, sub.attendee_id)
     update_url = card_update_url(guardian)
     html = render_template(
@@ -971,7 +1057,10 @@ def handle_subscription_deleted(obj: dict) -> None:
     sub.status = SubscriptionStatus.cancelled.value
     sub.cancelled_at = utcnow()
     if not sub.cancel_reason:
-        sub.cancel_reason = "stripe_deleted"
+        from .payer import for_subscription
+
+        stopped = getattr(for_subscription(sub), "stopped_at", None)
+        sub.cancel_reason = "payer_stopped" if stopped else "stripe_deleted"
 
 
 def handle_charge_refunded(obj: dict) -> None:
@@ -1057,6 +1146,11 @@ def _send_welcome(sub: Subscription) -> None:
 
 
 def _send_recovered(sub: Subscription) -> None:
+    if sub.payer_link_id:
+        from .payer import payment_recovered
+
+        payment_recovered(sub)
+        return
     guardian = db.session.get(User, sub.user_id)
     send_email(
         guardian, guardian.email,

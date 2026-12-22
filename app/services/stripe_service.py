@@ -114,6 +114,7 @@ def make_default_card(customer: StripeCustomer, pm_id: str | None) -> dict:
         .filter(
             Subscription.user_id == customer.user_id,
             Subscription.stripe_subscription_id.isnot(None),
+            Subscription.payer_link_id.is_(None),  # someone else's card pays those
             Subscription.status.in_(LIVE_SUB_STATUSES),
         )
         .all()
@@ -196,6 +197,7 @@ def card_summary(user: User) -> dict | None:
             .filter(
                 Subscription.user_id == user.id,
                 Subscription.stripe_subscription_id.isnot(None),
+                Subscription.payer_link_id.is_(None),
                 Subscription.status.in_(LIVE_SUB_STATUSES),
             )
             .all()

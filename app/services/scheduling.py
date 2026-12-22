@@ -190,9 +190,15 @@ def validate_bookable(
             return err
         # Past-due blocks NEW bookings (resolved policy). Existing bookings
         # are honored; booking re-enables the moment payment succeeds.
-        from .billing import guardian_is_past_due
+        from .billing import past_due_block
 
-        if guardian_is_past_due(attendee.user_id):
+        blocked = past_due_block(attendee)
+        if blocked == "payer":
+            return (
+                "The last payment for this membership didn't go through. We've "
+                "emailed the person who pays. Booking opens again once it's paid."
+            )
+        if blocked:
             return (
                 "A quick card update is needed before booking — check your "
                 "email for the one-tap update link."

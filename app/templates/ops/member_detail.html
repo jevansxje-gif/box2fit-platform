@@ -117,6 +117,54 @@
   </div>
   {% endif %}
 
+  {# Another parent (or anyone else) pays for one member. Their card stays
+     separate from this account. #}
+  <div class="pf-card pf-card--pad" style="margin:0 0 18px">
+    <div class="pf-kicker" style="color:var(--pf-text-3)">Someone else is paying</div>
+    {% for s in subs if s.payer_link_id and s.status != 'cancelled' %}
+    {% set p = payer_of(s) %}
+    <p style="margin:8px 0 0"><b>{{ p.name }}</b> pays for {{ (u.attendees | selectattr('id', 'equalto', s.attendee_id) | first).first_name }}
+      <span style="color:var(--pf-text-3);font-size:12.5px">{{ p.email }}{% if p.phone %} · {{ p.phone }}{% endif %}{% if p.card_last4 %} · {{ p.card_brand|capitalize }} •••• {{ p.card_last4 }}{% endif %}</span>
+      {% if p.stopped_at %}<span class="pf-chip pf-chip--warn" style="font-size:11px">stopped paying {{ fmt_local(p.stopped_at, '%b %d') }}</span>{% endif %}</p>
+    {% endfor %}
+    {% for l in payer_links %}
+    <div style="margin:10px 0 0">
+      <p style="margin:0 0 6px"><span class="pf-chip pf-chip--info">waiting for {{ l.name }}</span>
+        <span style="font-size:13px;color:var(--pf-text-2)">{{ l.email }} · sent {{ fmt_local(l.created_at, '%b %d') }} · works until {{ fmt_local(l.expires_at, '%b %d') }}</span></p>
+      <form method="post" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <input type="hidden" name="link_id" value="{{ l.id }}" />
+        <button class="pf-btn pf-btn--ghost pf-btn--sm" name="action" value="resend_payer_link">Send it again</button>
+        <button class="pf-btn pf-btn--ghost pf-btn--sm" name="action" value="revoke_payer_link">Cancel this link</button>
+      </form>
+    </div>
+    {% endfor %}
+    {% if u.attendees %}
+    <form method="post" style="margin-top:12px" onsubmit="return confirm('Send ' + this.payer_name.value + ' (' + this.payer_email.value + ') a link to pay for this membership?')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      <input type="hidden" name="action" value="send_payer_link" />
+      <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:10px">
+        {% if u.attendees|length > 1 %}
+        <div><label class="pf-label" style="font-size:12px" for="payer-for">Paying for</label>
+          <select class="pf-input" id="payer-for" name="attendee_id" style="width:auto">{% for a in u.attendees %}<option value="{{ a.id }}">{{ a.first_name }}</option>{% endfor %}</select></div>
+        {% else %}<input type="hidden" name="attendee_id" value="{{ u.attendees[0].id }}" />{% endif %}
+        <div><label class="pf-label" style="font-size:12px" for="payer-name">Payer's name</label>
+          <input class="pf-input" id="payer-name" name="payer_name" required maxlength="120" style="width:180px" /></div>
+        <div><label class="pf-label" style="font-size:12px" for="payer-email">Payer's email</label>
+          <input class="pf-input" id="payer-email" name="payer_email" type="email" required maxlength="255" style="width:230px" /></div>
+        <div><label class="pf-label" style="font-size:12px" for="payer-phone">Phone (optional)</label>
+          <input class="pf-input" id="payer-phone" name="payer_phone" type="tel" maxlength="40" style="width:160px" /></div>
+        {% if not subs | rejectattr('status', 'equalto', 'cancelled') | list or u.attendees|length > 1 %}
+        <div><label class="pf-label" style="font-size:12px" for="payer-date">First payment on (optional)</label>
+          <input class="pf-input" id="payer-date" name="payer_first_charge" type="date" style="width:auto" /></div>
+        {% endif %}
+      </div>
+      <button class="pf-btn pf-btn--ghost pf-btn--sm">Send payment link to them</button>
+      <p style="margin:8px 0 0;font-size:12.5px;color:var(--pf-text-3)">Without a date, the first payment is 48 hours after they finish. A current membership keeps its next payment date. Old unpaid amounts are never charged to them.</p>
+    </form>
+    {% endif %}
+  </div>
+
   {# Punch pass: sell 10 sessions on the card on file (or by link), then
      count sessions down at the desk. #}
   <div class="pf-card pf-card--pad" style="margin:0 0 18px">

@@ -239,7 +239,7 @@ def dashboard():
         for o in upcoming_instances(current_user.client_account_id, days=10)
         if not cohorts or o["instance"].cohort_label in cohorts
     ][:3]
-    past_due = any(s.status == SubscriptionStatus.past_due.value for s in subs)
+    past_due = any(s.status == SubscriptionStatus.past_due.value and not s.payer_link_id for s in subs)
     from ..models import Announcement, Booking as B  # noqa: F401
 
     announcements = (
@@ -350,7 +350,7 @@ def schedule():
         booked_map=booked_map,
         waiting=waiting,
         past_due=any(
-            s.status == SubscriptionStatus.past_due.value for s in subs
+            s.status == SubscriptionStatus.past_due.value and not s.payer_link_id for s in subs
         ),
         card_token=make_token(current_user.id, SALT_UPDATE_CARD),
     )
@@ -778,7 +778,8 @@ def update_card(token: str):
 
     past_due = (
         db.session.query(Subscription)
-        .filter_by(user_id=guardian.id, status=SubscriptionStatus.past_due.value)
+        .filter_by(user_id=guardian.id, status=SubscriptionStatus.past_due.value,
+                   payer_link_id=None)
         .count()
         > 0
     )

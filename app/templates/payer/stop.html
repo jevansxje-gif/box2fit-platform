@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Stop paying | Box2Fit White Rock{% endblock %}
+{% block content %}
+<div class="flow">
+  {% if state == 'stopped' %}
+  <h1>You've stopped paying</h1>
+  <p class="lede">Your card won't be charged again for {{ kid.first_name }}'s membership.{% if ends %} The membership stays in place until {{ fmt_local(ends, '%A, %B %d') }}.{% endif %}</p>
+  <p class="pf-hint">The gym and the account holder have been told.</p>
+  {% elif state == 'none' %}
+  <h1>Nothing to stop</h1>
+  <p class="lede">Your card isn't paying for {{ kid.first_name }}'s membership.</p>
+  {% elif state == 'failed' %}
+  <h1>That didn't work</h1>
+  <p class="lede">We couldn't stop the payments just now. Please try again in a minute, or call the gym at (778) 384-6284.</p>
+  {% else %}
+  <h1>Stop paying for {{ kid.first_name }}'s membership?</h1>
+  <p class="lede">Your card won't be charged again. The membership stays in place until the time already paid for runs out. The gym and the account holder will be told.</p>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+    <button class="pf-btn pf-btn--primary pf-btn--lg pf-btn--block">Stop paying</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

@@ -413,13 +413,13 @@ def kiosk_checkin(booking_id: int):
     )
 
 
-def _post_class_followup(booking: Booking, requested: bool = False) -> None:
+def _post_class_followup(booking: Booking, requested: bool = False) -> bool:
     """Auto-start policy (client decision 2026-08-27): a trial attendance
     starts the membership automatically on the vaulted card — the pre-charge
     reminder (48h, one-click cancel) is the member's notice, matching the
     disclosure they agreed to at booking. Falls back to the 'Loved it?'
     activation email when no card is on file. Never breaks attendance
-    marking."""
+    marking. False if it is waiting for someone else to pay."""
     from flask import flash
 
     from ..models import (
@@ -446,7 +446,16 @@ def _post_class_followup(booking: Booking, requested: bool = False) -> None:
         .first()
     )
     if existing:
-        return  # already a member — nothing to start, nothing to email
+        return True  # already a member — nothing to start, nothing to email
+    from ..services import payer
+
+    if payer.has_open(attendee.id):
+        flash(
+            f"{attendee.first_name}'s membership is waiting for someone else to pay. "
+            "To use this account's card instead, cancel that link on the member page.",
+            "success",
+        )
+        return False  # don't use this account's card
 
     customer = (
         db.session.query(StripeCustomer)
@@ -476,7 +485,7 @@ def _post_class_followup(booking: Booking, requested: bool = False) -> None:
                 f"charge {when} (reminder with one-click cancel sent).",
                 "success",
             )
-            return
+            return True
         except billing.ActivationError:
             db.session.rollback()
         except Exception:
@@ -494,6 +503,7 @@ def _post_class_followup(booking: Booking, requested: bool = False) -> None:
         "sent the membership email instead.",
         "success",
     )
+    return True
 
 
 def _send_post_class_email(booking: Booking, requested: bool = False) -> None:

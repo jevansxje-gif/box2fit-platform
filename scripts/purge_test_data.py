@@ -29,6 +29,7 @@ from app.models import (
     Message,
     Payment,
     Role,
+    PayerLink,
     StripeCustomer,
     Subscription,
     Trainer,
@@ -132,6 +133,9 @@ def delete_users(ids: list[int]) -> None:
             | (Message.attendee_id.in_(attendee_ids))
         ).delete(synchronize_session=False)
         db.session.query(Payment).filter_by(user_id=u.id).delete(
+            synchronize_session=False
+        )
+        db.session.query(PayerLink).filter_by(user_id=u.id).delete(
             synchronize_session=False
         )
         db.session.query(Subscription).filter_by(user_id=u.id).delete(

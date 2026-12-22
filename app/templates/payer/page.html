@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Pay for {{ kid.first_name }}'s membership | Box2Fit White Rock{% endblock %}
+{% block content %}
+<div class="flow">
+  {% if state == 'done' %}
+  <div class="confirm-card" style="text-align:left">
+    <div class="pf-kicker" style="color:var(--pf-good, #1E7B4D)">All set</div>
+    <div class="big" style="text-transform:none;letter-spacing:-.01em">✓ You're paying for {{ kid.first_name }}'s membership.</div>
+    <p style="margin:14px 0 0;color:var(--pf-text-2);line-height:1.6">
+      {% if q.mode == 'fix' %}Your new card is saved{% if q.due %} and the {{ fmt(q.due) }} payment went through{% endif %}.
+      {% else %}First payment: <b>{{ fmt(q.total) }}</b> on <b>{{ q.first_day }}</b>, then {{ q.every }}.{% endif %}
+      {% if link.kind == 'new' and link.confirmed_at %}We've emailed the details to {{ link.email }}.{% endif %}
+    </p>
+  </div>
+  {% elif state == 'busy' %}
+  <h1>Finishing up</h1>
+  <p class="lede">{% if trouble %}Your card is saved, but we couldn't confirm the membership yet. Please don't enter it again.{% else %}This takes a few seconds.{% endif %}</p>
+  <p class="pf-hint">This page checks again by itself. If it's still here in a few minutes, call the gym at (778) 384-6284.</p>
+  <script>setTimeout(function () { location.replace(location.pathname); }, {{ 20000 if trouble else 4000 }});</script>
+  {% elif state == 'closed' %}
+  <h1>This link has ended</h1>
+  <p class="lede">It expired or was replaced by a newer one. Nothing was charged. Ask the gym to send you a new link: (778) 384-6284.</p>
+  {% elif state == 'message' %}
+  <h1>We can't set this up right now</h1>
+  <p class="lede">{{ message }}</p>
+  <p class="pf-hint">Nothing was charged. The gym's number is (778) 384-6284.</p>
+  {% elif state == 'unavailable' %}
+  <h1>Card payments are off</h1>
+  <p class="lede">Stripe isn't connected here (test site).</p>
+  {% else %}
+  <h1>{% if q.mode == 'fix' %}Update your card for {{ kid.first_name }}'s membership{% else %}Pay for {{ kid.first_name }}'s boxing membership{% endif %}</h1>
+  {% if notice %}<div class="disclosure" role="alert" style="background:var(--pf-warn-bg);border-color:var(--pf-warn);color:var(--pf-warn)">{{ notice }}</div>{% endif %}
+  <div class="pf-panel">
+    {% set rows = [
+      ('Membership', fmt(q.total) ~ ' ' ~ q.every),
+      ('Due today', fmt(q.due) if q.due else '$0'),
+      ('Next payment' if q.mode == 'fix' else 'First payment', q.first_day),
+      ('After that', fmt(q.total) ~ ' ' ~ q.every),
+    ] %}
+    {% for label, value in rows %}
+    <div style="display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid var(--pf-line)">
+      <span style="color:var(--pf-text-2)">{{ label }}</span><b style="text-align:right">{{ value }}</b>
+    </div>
+    {% endfor %}
+    <p class="pf-hint" style="margin:10px 0 0">{{ fmt(q.cents) }} + 5% GST ({{ fmt(q.tax) }}).{% if q.due %} The amount due today is the payment that didn't go through.{% endif %}</p>
+  </div>
+  <form id="payer-form">
+    <div id="payment-element"></div>
+    <div id="payment-error" class="pf-err" role="alert"></div>
+    <p style="font-size:14px;line-height:1.6;color:var(--pf-text-2);margin:16px 0 0">
+      By continuing, you authorise Box2Fit to charge your card as shown above, for {{ kid.first_name }}'s membership only.
+      You can stop paying at any time from the link in your confirmation email.
+    </p>
+    <button class="pf-btn pf-btn--primary pf-btn--lg pf-btn--block" id="submit-btn" type="submit" style="margin-top:14px">
+      {% if q.mode == 'fix' %}{% if q.due %}Save card and pay {{ fmt(q.due) }}{% else %}Save card{% endif %}{% elif q.mode == 'switch' %}Save card and start paying{% else %}Save card and start membership{% endif %}
+    </button>
+    <p class="pf-hint" style="text-align:center;margin-top:12px">Card details are handled by Stripe. They never touch our servers.</p>
+  </form>
+  <script src="https://js.stripe.com/v3/"></script>
+  <script>
+    const stripe = Stripe({{ stripe_publishable_key | tojson }});
+    const elements = stripe.elements({ clientSecret: {{ client_secret | tojson }} });
+    elements.create('payment').mount('#payment-element');
+    const btn = document.getElementById('submit-btn');
+    const label = btn.textContent;
+    const fail = (msg) => {
+      document.getElementById('payment-error').textContent = msg;
+      btn.disabled = false;
+      btn.textContent = label;
+    };
+    document.getElementById('payer-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+      try {
+        const checked = await elements.submit();
+        if (checked.error) return fail(checked.error.message);
+        const body = new FormData();
+        body.append('csrf_token', {{ csrf_token() | tojson }});
+        body.append('seen', {{ seen | tojson }});
+        const agreed = await fetch({{ url_for('payer.agree', token=token) | tojson }}, { method: 'POST', body });
+        if (agreed.status === 409 || agreed.status === 410) return location.reload();
+        if (!agreed.ok) return fail('Something went wrong. Please reload the page and try again.');
+        const { error } = await stripe.confirmSetup({
+          elements,
+          confirmParams: { return_url: location.origin + location.pathname },
+        });
+        if (error) fail(error.message);
+      } catch (err) {
+        fail('Something went wrong. Please check your connection and try again.');
+      }
+    });
+  </script>
+  {% endif %}
+</div>
+{% endblock %}

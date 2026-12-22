@@ -540,6 +540,48 @@ class Subscription(db.Model):
     # Pause is NOT offered in v1 — schema stays ready (client may enable later)
     paused_at: Mapped[datetime | None] = mapped_column(DateTime)
     resumes_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Set when someone other than the account holder pays: that PayerLink's
+    # own Stripe customer is billed, never the account holder's card.
+    payer_link_id: Mapped[int | None] = mapped_column(Integer, index=True)
+
+
+class PayerLink(db.Model):
+    """A link sent to someone who will pay for one member's membership, and
+    the record of what they agreed to. See services/payer.py."""
+
+    __tablename__ = "payer_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_account_id: Mapped[int] = mapped_column(ForeignKey("client_accounts.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)  # account holder
+    attendee_id: Mapped[int] = mapped_column(ForeignKey("attendee_profiles.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(8), default="new")  # new | fix (failed payment)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(255))
+    phone: Mapped[str | None] = mapped_column(String(40))
+    first_charge_on: Mapped[date | None] = mapped_column(Date)
+    created_by: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime)
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(64))  # the payer's own
+    stripe_setup_intent_id: Mapped[str | None] = mapped_column(String(64))
+    card_brand: Mapped[str | None] = mapped_column(String(20))
+    card_last4: Mapped[str | None] = mapped_column(String(4))
+    subscription_id: Mapped[int | None] = mapped_column(Integer)
+    # The Stripe subscription this one took over from, and when it was ended.
+    replaced_stripe_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    replaced_done_at: Mapped[datetime | None] = mapped_column(DateTime)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)  # payer's email accepted
+    problem: Mapped[str | None] = mapped_column(String(12))  # stale | declined, card saved but unused
+    # The authorisation: exact terms shown, when, and from which address.
+    agreed: Mapped[dict | None] = mapped_column(JSON)
+    agreed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    agreed_ip: Mapped[str | None] = mapped_column(String(64))
 
 
 class Payment(db.Model):

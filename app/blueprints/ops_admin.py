@@ -1538,6 +1538,58 @@ def _member_row(u: User) -> dict:
     }
 
 
+def _send_payer_link(u, attendee_id, name, email, phone, first_charge) -> None:
+    """Staff: email (and text) someone else a link to pay for one member."""
+    from ..services import payer
+
+    att = next((a for a in u.attendees if a.id == attendee_id), None)
+    name, email, phone = ((v or "").strip() for v in (name, email, phone))
+    if att is None or not name or "@" not in email or "." not in email.split("@")[-1]:
+        flash("Enter the payer's name and a valid email.", "error")
+        return
+    if phone:
+        from ..services.calls import normalize_phone
+
+        phone = normalize_phone(phone)
+        if not phone:
+            flash("That phone number doesn't look right. Fix it or leave it blank.", "error")
+            return
+    charge_on = None
+    if (first_charge or "").strip():
+        try:
+            charge_on = date.fromisoformat(first_charge.strip())
+        except ValueError:
+            pass
+        if charge_on is None or not today_local() < charge_on <= today_local() + timedelta(days=62):
+            flash("The first payment date has to be in the next two months.", "error")
+            return
+    link, token = payer.create(u, att, name, email, phone, charge_on, current_user.email)
+    if stripe_service_ready():
+        try:
+            payer.quote(link)  # would the payer hit a wall? tell staff now
+        except payer.PayerError as exc:
+            db.session.rollback()
+            flash(f"Link not sent. {exc}", "error")
+            return
+    emailed, texted = payer.send_link(link, token)
+    db.session.commit()
+    if not emailed and not texted:
+        link.revoked_at = utcnow()
+        db.session.commit()
+        flash(f"The link to {link.email} didn't send. Try again in a moment.", "error")
+        return
+    how = " and ".join(w for w, ok in (("emailed", emailed), ("texted", texted)) if ok)
+    note = " The text didn't send." if texted is False else ("" if emailed else " The email didn't send.")
+    flash(f"Link {how} to {link.name} ({link.email}).{note} "
+          f"{att.first_name}'s payments start once they finish it.", "success")
+
+
+def stripe_service_ready() -> bool:
+    from ..services import stripe_service
+
+    return stripe_service.is_configured()
+
+
 def _punch_passes(u):
     from ..models import OneOffCharge
 
@@ -1723,14 +1775,15 @@ def member_detail(user_id: int):
                 and bk.status == BookingStatus.attended.value
                 and bk.kind in ("trial", "walkin")
             ):
-                _post_class_followup(bk, requested=True)
+                sent = _post_class_followup(bk, requested=True)
                 db.session.commit()
-                flash(
-                    f"Membership link re-sent to {u.email}"
-                    + (" and texted" if u.phone else "")
-                    + ".",
-                    "success",
-                )
+                if sent:
+                    flash(
+                        f"Membership link re-sent to {u.email}"
+                        + (" and texted" if u.phone else "")
+                        + ".",
+                        "success",
+                    )
             else:
                 flash("That booking has no membership email to resend.", "error")
         elif action == "edit_attendee":
@@ -1777,8 +1830,6 @@ def member_detail(user_id: int):
                 db.session.commit()
         elif action == "set_first_charge":
             from datetime import date as _date
-
-            from ..services.tzutil import today_local
 
             bk = db.session.get(Booking, request.form.get("booking_id", type=int))
             raw = (request.form.get("first_charge_on") or "").strip()
@@ -1855,6 +1906,29 @@ def member_detail(user_id: int):
                     charge.sessions_used -= 1
                     db.session.commit()
                     flash(f"Undone. {charge.sessions_left} of {charge.sessions} left.", "success")
+        elif action == "send_payer_link":
+            _send_payer_link(
+                u, request.form.get("attendee_id", type=int), request.form.get("payer_name"),
+                request.form.get("payer_email"), request.form.get("payer_phone"),
+                request.form.get("payer_first_charge"),
+            )
+        elif action in ("resend_payer_link", "revoke_payer_link"):
+            from ..models import PayerLink
+            from ..services import payer
+
+            link = db.session.get(PayerLink, request.form.get("link_id", type=int) or 0)
+            if link is None or link.user_id != u.id or not payer.is_open(link):
+                flash("That link is already finished or cancelled.", "error")
+            elif action == "revoke_payer_link":
+                link.revoked_at = utcnow()
+                db.session.commit()
+                flash(f"Link cancelled. {link.name} can't use it any more.", "success")
+            else:
+                _send_payer_link(
+                    u, link.attendee_id, link.name, link.email, link.phone,
+                    link.first_charge_on.isoformat()
+                    if link.first_charge_on and link.first_charge_on > today_local() else "",
+                )
         elif action == "cancel_after_next":
             from ..services import billing
             from ..services.tzutil import fmt_local
@@ -1966,6 +2040,8 @@ def member_detail(user_id: int):
         rebook_options=rebook_options,
         card=stripe_service.card_summary(u),  # live: "did my card go through?"
         punch_passes=_punch_passes(u),
+        payer_links=__import__("app.services.payer", fromlist=["x"]).open_links(u.id),
+        payer_of=__import__("app.services.payer", fromlist=["x"]).for_subscription,
         punch_price=__import__("app.services.billing", fromlist=["x"]).PUNCH_PRICE_CENTS,
         guided_summary=__import__("app.services.guided", fromlist=["summary"]).summary,
     )

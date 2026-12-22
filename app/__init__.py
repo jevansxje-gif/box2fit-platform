@@ -57,7 +57,9 @@ def create_app(config_class=Config) -> Flask:
     from .blueprints.ops_admin import bp as ops_admin_bp
     from .blueprints.api import bp as api_bp
     from .blueprints.agency import bp as agency_bp
+    from .blueprints.payer import bp as payer_bp
 
+    app.register_blueprint(payer_bp)
     app.register_blueprint(funnel_bp)
     app.register_blueprint(portal_bp, url_prefix="/portal")
     app.register_blueprint(ops_bp, url_prefix="/ops")

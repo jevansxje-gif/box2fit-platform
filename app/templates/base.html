@@ -13,7 +13,7 @@
 <meta property="og:type" content="website" />
 <meta property="og:url" content="{{ config.SITE_BASE_URL.rstrip('/') ~ request.path }}" />
 <meta property="og:image" content="{% block og_image %}{{ config.SITE_BASE_URL.rstrip('/') }}{{ url_for('static', filename='img/photos/adults-sparring.jpg') }}{% endblock %}" />
-{% if config.META_PIXEL_ID %}
+{% if config.META_PIXEL_ID and not no_tracking %}
 <script>
 !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?
 n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;
@@ -26,7 +26,7 @@ fbq('track', 'PageView');
 <noscript><img height="1" width="1" style="display:none" alt=""
 src="https://www.facebook.com/tr?id={{ config.META_PIXEL_ID }}&ev=PageView&noscript=1"/></noscript>
 {% endif %}
-{% if config.GA4_MEASUREMENT_ID %}
+{% if config.GA4_MEASUREMENT_ID and not no_tracking %}
 <script async src="https://www.googletagmanager.com/gtag/js?id={{ config.GA4_MEASUREMENT_ID }}"></script>
 <script>
 window.dataLayer = window.dataLayer || [];
